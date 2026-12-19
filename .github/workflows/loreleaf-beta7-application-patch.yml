@@ -1,0 +1,70 @@
+name: Loreleaf beta.7 signed application patch
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/loreleaf-beta7-application-patch.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  signed-patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Sign the narrowly scoped application patch
+        shell: bash
+        env:
+          LORELEAF_RELEASE_SIGNING_KEY: ${{ secrets.LORELEAF_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${LORELEAF_RELEASE_SIGNING_KEY:?Repository signing secret is not configured}"
+          keydir="$(mktemp -d "$RUNNER_TEMP/loreleaf-sign.XXXXXXXX")"
+          trap 'rm -rf -- "$keydir"' EXIT
+          out="$RUNNER_TEMP/loreleaf-beta7-patch"
+          mkdir -p "$out"
+          printf '%s\n' "$LORELEAF_RELEASE_SIGNING_KEY" > "$keydir/key.pem"
+          unset LORELEAF_RELEASE_SIGNING_KEY
+          if ! openssl pkey -in "$keydir/key.pem" -check -noout </dev/null >/dev/null 2>&1; then
+            echo "::error::Release signing secret is not a valid private key."
+            exit 1
+          fi
+          python3 - "$out" <<'PY'
+          import hashlib, json, pathlib, sys
+          out = pathlib.Path(sys.argv[1])
+          recipe = {"version":"1.16.0-beta.7","settingsSubtitle":"Your data stays on this computer | Loreleaf 1.16.0-beta.7"}
+          payload = json.dumps(recipe, separators=(",", ":")).encode("utf-8")
+          (out / "patch.json").write_bytes(payload)
+          manifest = {
+              "schema": 1,
+              "kind": "loreleaf-application-patch",
+              "releaseTag": "v1.16.0-beta.7",
+              "fromVersion": "1.16.0-beta.6",
+              "toVersion": "1.16.0-beta.7",
+              "baseAsarSha256": "60adda435624ae8317156b6861b65188f7dc40f2a4a46a05802292439a3227dd",
+              "payloadName": "patch.json",
+              "payloadSha256": hashlib.sha256(payload).hexdigest(),
+          }
+          (out / "manifest.json").write_bytes(json.dumps(manifest, separators=(",", ":")).encode("utf-8"))
+          PY
+          openssl dgst -sha256 -sign "$keydir/key.pem" -out "$out/manifest.sig" "$out/manifest.json"
+          test "$(wc -c < "$out/manifest.sig")" -eq 384
+          openssl pkey -in "$keydir/key.pem" -pubout -out "$keydir/public.pem"
+          openssl dgst -sha256 -verify "$keydir/public.pem" -signature "$out/manifest.sig" "$out/manifest.json"
+      - name: Publish beta.7 application patch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/loreleaf-beta7-patch"
+          gh release create v1.16.0-beta.7 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false \
+            --title "Loreleaf 1.16.0-beta.7 — verified application patch test" \
+            --notes "Manager v0.3 test. Bound to the verified beta.6 application snapshot. Changes the app version and Settings subtitle only. No application binaries or personal content uploaded." \
+            "$out/manifest.json" "$out/manifest.sig" "$out/patch.json"
+          gh release view v1.16.0-beta.7 --repo "$GITHUB_REPOSITORY" --json tagName,isPrerelease,assets --jq '{tag: .tagName, prerelease: .isPrerelease, assets: [.assets[] | {name, size}]}'
