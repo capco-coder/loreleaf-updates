@@ -1,0 +1,27 @@
+name: Loreleaf connection test
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/loreleaf-connection-test.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Publish harmless connectivity prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag='v1.16.0-beta.6.connection-test'
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Connectivity prerelease already exists; no changes."
+            exit 0
+          fi
+          printf '%s\n' 'Loreleaf Manager connectivity test only.' 'No application files, personal data, or executable code.' > loreleaf-connection-test.txt
+          gh release create "$tag" loreleaf-connection-test.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false --title 'Loreleaf Manager connection test (not an application update)' --notes 'This harmless prerelease is for verifying the Manager can discover a GitHub release. It contains no installable application patch. Do not install it.'
