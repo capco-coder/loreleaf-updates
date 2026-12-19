@@ -1,0 +1,79 @@
+name: Loreleaf beta.9 signed reusable settings application patch
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/loreleaf-beta9-reusable-patch.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  signed-patch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Retrieve and validate the approved settings patch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/loreleaf-beta9-reusable-patch"
+          mkdir -p "$out"
+          gh api "repos/$GITHUB_REPOSITORY/contents/release-recipes/beta9-reusable/patch.json?ref=$GITHUB_SHA" --jq .content | base64 --decode > "$out/patch.json"
+          printf '%s  %s\n' '335177cb4402cfa6b878d561403b7ae078e670e273292a9a30169500ecf72ae3' "$out/patch.json" | sha256sum --check
+          python3 - "$out" <<'PY'
+          import hashlib, json, pathlib, sys
+          out = pathlib.Path(sys.argv[1])
+          payload = (out / "patch.json").read_bytes()
+          assert json.loads(payload)["schema"] == 1 and len(json.loads(payload)["operations"]) == 7
+          manifest = {
+              "schema": 2,
+              "kind": "loreleaf-asar-text-patch",
+              "releaseTag": "v1.16.0-beta.9",
+              "fromVersion": "1.16.0-beta.8",
+              "toVersion": "1.16.0-beta.9",
+              "baseAsarSha256": "fd19c700a9925061acadc22cc5ae265e423f52d9d9fc2255eb2a8f50c6ecc04b",
+              "payloadName": "patch.json",
+              "payloadBytes": len(payload),
+              "payloadSha256": hashlib.sha256(payload).hexdigest(),
+          }
+          (out / "manifest.json").write_bytes(json.dumps(manifest, separators=(",", ":")).encode("utf-8"))
+          PY
+      - name: Sign the verified patch
+        shell: bash
+        env:
+          LORELEAF_RELEASE_SIGNING_KEY: ${{ secrets.LORELEAF_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${LORELEAF_RELEASE_SIGNING_KEY:?Repository signing secret is not configured}"
+          keydir="$(mktemp -d "$RUNNER_TEMP/loreleaf-sign.XXXXXXXX")"
+          trap 'rm -rf -- "$keydir"' EXIT
+          out="$RUNNER_TEMP/loreleaf-beta9-reusable-patch"
+          printf '%s\n' "$LORELEAF_RELEASE_SIGNING_KEY" > "$keydir/key.pem"
+          unset LORELEAF_RELEASE_SIGNING_KEY
+          if ! openssl pkey -in "$keydir/key.pem" -check -noout </dev/null >/dev/null 2>&1; then
+            echo "::error::Release signing secret is not a valid private key."
+            exit 1
+          fi
+          openssl dgst -sha256 -sign "$keydir/key.pem" -out "$out/manifest.sig" "$out/manifest.json"
+          test "$(wc -c < "$out/manifest.sig")" -eq 384
+          openssl pkey -in "$keydir/key.pem" -pubout -out "$keydir/public.pem"
+          openssl dgst -sha256 -verify "$keydir/public.pem" -signature "$out/manifest.sig" "$out/manifest.json"
+      - name: Publish beta.9 settings test release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/loreleaf-beta9-reusable-patch"
+          gh release create v1.16.0-beta.9 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false \
+            --title "Loreleaf 1.16.0-beta.9 — settings and reusable updater acceptance test" \
+            --notes "Manager v0.6 reusable updater test, bound to the verified beta.8 application snapshot. Adds categorized settings, icon pack previews and restoration, styling and weather corrections. No user data, original artwork or custom media included." \
+            "$out/manifest.json" "$out/manifest.sig" "$out/patch.json"
+          gh release view v1.16.0-beta.9 --repo "$GITHUB_REPOSITORY" --json tagName,isPrerelease,assets --jq '{tag: .tagName, prerelease: .isPrerelease, assets: [.assets[] | {name, size}]}'
