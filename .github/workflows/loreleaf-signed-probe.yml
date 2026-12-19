@@ -1,0 +1,70 @@
+name: Loreleaf signed update probe
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/loreleaf-signed-probe.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  signed-probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create and sign the harmless test marker
+        shell: bash
+        env:
+          LORELEAF_RELEASE_SIGNING_KEY: ${{ secrets.LORELEAF_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${LORELEAF_RELEASE_SIGNING_KEY:?Repository signing secret is not configured}"
+          keydir="$(mktemp -d "$RUNNER_TEMP/loreleaf-sign.XXXXXXXX")"
+          trap 'rm -rf -- "$keydir"' EXIT
+          out="$RUNNER_TEMP/loreleaf-signed-probe"
+          mkdir -p "$out"
+          printf '%s\n' "$LORELEAF_RELEASE_SIGNING_KEY" > "$keydir/key.pem"
+          unset LORELEAF_RELEASE_SIGNING_KEY
+          if ! openssl pkey -in "$keydir/key.pem" -check -noout </dev/null >/dev/null 2>&1; then
+            echo "::error::Release signing secret is not a valid private key."
+            exit 1
+          fi
+          printf 'Loreleaf signed update verification test. No application or user data changes.\n' > "$out/loreleaf-update-test.txt"
+          python3 - "$out" <<'PY'
+          import hashlib, json, pathlib, sys
+          out = pathlib.Path(sys.argv[1])
+          payload = (out / "loreleaf-update-test.txt").read_bytes()
+          manifest = {
+              "schema": 1,
+              "kind": "loreleaf-connection-probe",
+              "releaseTag": "v1.16.0-beta.6.signed-probe",
+              "fromVersion": "1.16.0-beta.6",
+              "targetPath": "loreleaf-update-test.txt",
+              "payloadName": "loreleaf-update-test.txt",
+              "payloadBytes": len(payload),
+              "payloadSha256": hashlib.sha256(payload).hexdigest(),
+          }
+          (out / "manifest.json").write_bytes(json.dumps(manifest, separators=(",", ":")).encode("utf-8"))
+          PY
+          openssl dgst -sha256 -sign "$keydir/key.pem" -out "$out/manifest.sig" "$out/manifest.json"
+          test "$(wc -c < "$out/manifest.sig")" -eq 384
+          openssl pkey -in "$keydir/key.pem" -pubout -out "$keydir/public.pem"
+          openssl dgst -sha256 -verify "$keydir/public.pem" -signature "$out/manifest.sig" "$out/manifest.json"
+          echo "Test marker and signature verified."
+      - name: Publish signed probe prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/loreleaf-signed-probe"
+          gh release create v1.16.0-beta.6.signed-probe \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false \
+            --title "Loreleaf signed update verification test" \
+            --notes "Manager v0.2 test only: signed manifest and reversible text marker. No application binaries, personal data, or media." \
+            "$out/manifest.json" "$out/manifest.sig" "$out/loreleaf-update-test.txt"
+          gh release view v1.16.0-beta.6.signed-probe --repo "$GITHUB_REPOSITORY" --json tagName,isPrerelease,assets --jq '{tag: .tagName, prerelease: .isPrerelease, assets: [.assets[] | {name, size}]}'
