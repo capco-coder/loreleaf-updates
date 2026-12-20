@@ -1,0 +1,13 @@
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+let saves=0,syncs=0,focus=0,feature,off=0,timer;
+const input={value:''},palette={value:'',focus(){focus++}},label={},status={},button={},ctx={clearRect(){},createLinearGradient(){return{addColorStop(){}}},fillRect(){}},canvas={getContext:()=>ctx},swatches=Array.from({length:3},()=>({style:{}}));
+const els={'[data-sens]':input,'[data-sens-label]':label,'[data-spectrum]':canvas,'[data-audio-status]':status,'[data-bars-palette]':palette,'[data-preset]':button};
+const modal={isConnected:true,querySelector:k=>els[k],querySelectorAll:()=>swatches};
+const db={dashboard:{visualizerPreset:'celestial-dreams',barsPalette:'broken',audioSensitivity:150}};
+const c=vm.createContext({db,$:()=>null,modal:html=>{assert(html.includes('Bars'));assert(!html.includes('Celestial Dreams'));assert(html.includes('data-bars-palette'));return modal},save:()=>saves++,syncVortex:()=>syncs++,window:{dreamscape:{onFeatures:fn=>{feature=fn;return()=>off++}}},setInterval:fn=>{timer=fn;return 1},clearInterval(){},vortexRetryAt:123});
+vm.runInContext(fs.readFileSync(__dirname+'/menu.js','utf8'),c);assert.equal(vm.runInContext('selectedVisualizer()',c),'bars');vm.runInContext('openVisualizerMenu()',c);
+assert.equal(palette.value,'aurora');assert.equal(label.textContent,'150%');button.onclick();assert.equal(db.dashboard.visualizerPreset,'bars');assert.equal(focus,1);assert.equal(syncs,1);
+palette.value='solar';palette.onchange();assert.equal(db.dashboard.barsPalette,'solar');assert.equal(swatches[1].style.backgroundColor,'#ff651f');assert.equal(syncs,1);
+input.value='170';input.oninput();input.onchange();assert.equal(db.dashboard.audioSensitivity,170);assert.equal(saves,3);
+feature({engine:2,bands:Array(64).fill(.25),rawRms:.01,gain:2});assert(status.textContent.startsWith('64-band'));
+modal.isConnected=false;timer();assert.equal(off,1);console.log('PASS: old preset migration, default palette, live dropdown, saved sensitivity, diagnostic and listener cleanup.');
