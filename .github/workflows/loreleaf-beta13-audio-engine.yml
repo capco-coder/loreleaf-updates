@@ -1,0 +1,112 @@
+name: Loreleaf beta.13 signed Audio Engine 2.0 patch
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/loreleaf-beta13-audio-engine.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-capture:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - name: Compile approved Windows loopback helper
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'loreleaf-audio13'
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          $raw = gh api "repos/$env:GITHUB_REPOSITORY/contents/release-recipes/beta13-audio/Capture.cs?ref=$env:GITHUB_SHA" --jq .content
+          if ($LASTEXITCODE -ne 0) { throw 'Source fetch failed' }
+          $source = Join-Path $dir 'Capture.cs'
+          [IO.File]::WriteAllBytes($source, [Convert]::FromBase64String(($raw -join '')))
+          if ((Get-FileHash $source -Algorithm SHA256).Hash.ToLowerInvariant() -ne '071c7dd193016a99d97af9ed51c43ee5555c99e15e32e4fc6bd4ce87e85ab75c') { throw 'Source hash mismatch' }
+          $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $exe = Join-Path $dir 'LoreleafAudio.exe'
+          & $compiler /nologo /target:exe /platform:x64 /optimize+ /out:$exe $source
+          if ($LASTEXITCODE -ne 0) { throw 'Compile failed' }
+          $result = & $exe --self-test
+          if ($LASTEXITCODE -ne 0) { throw 'Native self-test failed' }
+          $frame = $result | ConvertFrom-Json
+          $pcm = [Convert]::FromBase64String($frame.pcm)
+          if ($frame.rate -ne 48000 -or $pcm.Length -ne 8 -or [BitConverter]::ToSingle($pcm,0) -ne .5 -or [BitConverter]::ToSingle($pcm,4) -ne -.5) { throw 'Stereo PCM self-test failed' }
+          if ((Get-Item $exe).Length -gt 524288) { throw 'Unexpected helper size' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: audio13-native
+          path: ${{ runner.temp }}/loreleaf-audio13/LoreleafAudio.exe
+          if-no-files-found: error
+  signed-patch:
+    needs: build-capture
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: audio13-native
+          path: ${{ runner.temp }}/loreleaf-beta13-audio
+      - name: Assemble verified application patch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/loreleaf-beta13-audio"
+          gh api "repos/$GITHUB_REPOSITORY/contents/release-recipes/beta13-audio/patch-template.json?ref=$GITHUB_SHA" --jq .content | base64 --decode > "$out/template.json"
+          printf '%s  %s\n' '721c9dad17a03e007374cb8d5c5b030121ff3a6267d085bcb3a83f1534d9871d' "$out/template.json" | sha256sum --check
+          python3 - "$out" <<'PY'
+          import hashlib, json, pathlib, sys, base64
+          out = pathlib.Path(sys.argv[1])
+          recipe = json.loads((out / "template.json").read_bytes())
+          assert recipe["schema"] == 1 and len(recipe["operations"]) == 7
+          binary = (out / "LoreleafAudio.exe").read_bytes()
+          assert binary[:2] == b"MZ" and 0 < len(binary) <= 524288
+          bundle = {"sha256": hashlib.sha256(binary).hexdigest(), "base64": base64.b64encode(binary).decode("ascii")}
+          recipe["operations"].append({"op":"addFile","path":"app/audio-capture-binary.json","content":json.dumps(bundle,separators=(",",":"))})
+          payload = json.dumps(recipe,separators=(",",":"),ensure_ascii=False).encode("utf-8")
+          assert len(payload) < 4*1024*1024
+          (out / "patch.json").write_bytes(payload)
+          manifest = {"schema":2,"kind":"loreleaf-asar-text-patch","releaseTag":"v1.16.0-beta.13","fromVersion":"1.16.0-beta.12","toVersion":"1.16.0-beta.13","baseAsarSha256":"b54f24eb5aae5b19eeeaa35ff9179131d15e58821b61350479f0d7162b43912b","payloadName":"patch.json","payloadBytes":len(payload),"payloadSha256":hashlib.sha256(payload).hexdigest()}
+          (out / "manifest.json").write_bytes(json.dumps(manifest,separators=(",",":")).encode())
+          PY
+      - name: Sign the verified patch
+        shell: bash
+        env:
+          LORELEAF_RELEASE_SIGNING_KEY: ${{ secrets.LORELEAF_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${LORELEAF_RELEASE_SIGNING_KEY:?Repository signing secret is not configured}"
+          keydir="$(mktemp -d "$RUNNER_TEMP/loreleaf-sign.XXXXXXXX")"
+          trap 'rm -rf -- "$keydir"' EXIT
+          out="$RUNNER_TEMP/loreleaf-beta13-audio"
+          printf '%s\n' "$LORELEAF_RELEASE_SIGNING_KEY" > "$keydir/key.pem"
+          unset LORELEAF_RELEASE_SIGNING_KEY
+          if ! openssl pkey -in "$keydir/key.pem" -check -noout </dev/null >/dev/null 2>&1; then
+            echo "::error::Release signing secret is not a valid private key."
+            exit 1
+          fi
+          openssl dgst -sha256 -sign "$keydir/key.pem" -out "$out/manifest.sig" "$out/manifest.json"
+          test "$(wc -c < "$out/manifest.sig")" -eq 384
+          openssl pkey -in "$keydir/key.pem" -pubout -out "$keydir/public.pem"
+          openssl dgst -sha256 -verify "$keydir/public.pem" -signature "$out/manifest.sig" "$out/manifest.json"
+      - name: Publish beta.13 Audio Engine 2.0 test release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/loreleaf-beta13-audio"
+          gh release create v1.16.0-beta.13 \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --prerelease --latest=false \
+            --title "Loreleaf 1.16.0-beta.13 — Audio Engine 2.0" \
+            --notes "Signed prerelease for the verified beta.12 archive. Includes a newly compiled WASAPI loopback helper inside the signed patch, local 64-band analysis, quiet-volume auto gain, stereo waveform, visual sensitivity, diagnostic spectrum and Celestial Dreams improvements. The helper runs only during visualization; fallback uses prior capture. No personal files, artwork or media included. Native live capture requires Windows testing." \
+            "$out/manifest.json" "$out/manifest.sig" "$out/patch.json"
+          gh release view v1.16.0-beta.13 --repo "$GITHUB_REPOSITORY" --json tagName,isPrerelease,assets --jq '{tag: .tagName, prerelease: .isPrerelease, assets: [.assets[] | {name, size}]}'
