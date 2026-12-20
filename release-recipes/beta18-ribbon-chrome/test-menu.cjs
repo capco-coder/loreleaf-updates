@@ -1,0 +1,17 @@
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+let saves=0,syncs=0,feature,off=0,timer;
+const input={value:''},palette={value:'',options:[],replaceChildren(){this.options=[]},append(o){this.options.push(o)}},label={},status={},ctx={clearRect(){},createLinearGradient(){return{addColorStop(){}}},fillRect(){}},canvas={getContext:()=>ctx},swatches=Array.from({length:3},()=>({style:{}}));
+const choices=['bars','spectral-wave','ribbon','phosphor'].map(preset=>({dataset:{preset},check:{},attrs:{},setAttribute(k,v){this.attrs[k]=v},querySelector(){return this.check}}));
+const els={'[data-sens]':input,'[data-sens-label]':label,'[data-spectrum]':canvas,'[data-audio-status]':status,'[data-bars-palette]':palette};
+const modal={isConnected:true,querySelector:k=>els[k],querySelectorAll:k=>k==='[data-preset]'?choices:swatches};
+const db={dashboard:{visualizerPreset:'bars',barsPalette:'moonstone',audioSensitivity:150}};
+const c=vm.createContext({db,$:()=>null,document:{createElement:()=>({})},modal:html=>{assert(['Bars','Spectral Wave','Ribbon','Phosphor'].every(x=>html.includes(x)));return modal},save:()=>saves++,syncVortex:()=>syncs++,window:{dreamscape:{onFeatures:fn=>{feature=fn;return()=>off++}}},setInterval:fn=>{timer=fn;return 1},clearInterval(){},vortexRetryAt:123});
+vm.runInContext(fs.readFileSync(__dirname+'/menu.js','utf8'),c);vm.runInContext('openVisualizerMenu()',c);
+assert.equal(palette.value,'moonstone');choices[2].onclick();assert.equal(palette.value,'aurora');assert.equal(palette.options.length,8);
+palette.value='white';palette.onchange();assert.equal(db.dashboard.ribbonPalette,'white');
+choices[3].onclick();assert.equal(palette.value,'green');assert.equal(palette.options.length,5);
+palette.value='amber';palette.onchange();assert.equal(db.dashboard.phosphorPalette,'amber');
+choices[1].onclick();assert.equal(palette.value,'moonstone');choices[2].onclick();assert.equal(palette.value,'white');choices[3].onclick();assert.equal(palette.value,'amber');assert.equal(choices[3].attrs['aria-pressed'],'true');assert.equal(syncs,5);
+palette.value='bogus';palette.onchange();assert.equal(db.dashboard.phosphorPalette,'amber');
+input.value='170';input.oninput();input.onchange();assert.equal(db.dashboard.audioSensitivity,170);
+feature({engine:2,bands:Array(64).fill(.25),rawRms:.01,gain:2});assert(status.textContent.startsWith('64-band'));modal.isConnected=false;timer();assert.equal(off,1);assert.equal(saves,8);console.log('PASS: all four modes, independent saved palettes for new modes, existing shared color preferences preserved, invalid palette rejected, sensitivity and cleanup');
