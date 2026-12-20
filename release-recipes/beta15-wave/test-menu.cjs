@@ -1,0 +1,14 @@
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+let saves=0,syncs=0,feature,off=0,timer;
+const input={value:''},palette={value:''},label={},status={},ctx={clearRect(){},createLinearGradient(){return{addColorStop(){}}},fillRect(){}},canvas={getContext:()=>ctx},swatches=Array.from({length:3},()=>({style:{}}));
+const choices=['bars','spectral-wave'].map(preset=>({dataset:{preset},check:{},attrs:{},setAttribute(k,v){this.attrs[k]=v},querySelector(){return this.check}}));
+const els={'[data-sens]':input,'[data-sens-label]':label,'[data-spectrum]':canvas,'[data-audio-status]':status,'[data-bars-palette]':palette};
+const modal={isConnected:true,querySelector:k=>els[k],querySelectorAll:k=>k==='[data-preset]'?choices:swatches};
+const db={dashboard:{visualizerPreset:'bars',barsPalette:'moonstone',audioSensitivity:150}};
+const c=vm.createContext({db,$:()=>null,modal:html=>{assert(html.includes('Bars')&&html.includes('Spectral Wave'));return modal},save:()=>saves++,syncVortex:()=>syncs++,window:{dreamscape:{onFeatures:fn=>{feature=fn;return()=>off++}}},setInterval:fn=>{timer=fn;return 1},clearInterval(){},vortexRetryAt:123});
+vm.runInContext(fs.readFileSync(__dirname+'/menu.js','utf8'),c);assert.equal(vm.runInContext('selectedVisualizer()',c),'bars');vm.runInContext('openVisualizerMenu()',c);
+assert.equal(palette.value,'moonstone');assert.equal(choices[0].attrs['aria-pressed'],'true');choices[1].onclick();assert.equal(db.dashboard.visualizerPreset,'spectral-wave');assert.equal(choices[1].attrs['aria-pressed'],'true');assert.equal(choices[0].check.textContent,'');
+palette.value='solar';palette.onchange();assert.equal(db.dashboard.barsPalette,'solar');assert.equal(syncs,1);assert.equal(swatches[1].style.backgroundColor,'#ff651f');
+choices[0].onclick();assert.equal(db.dashboard.visualizerPreset,'bars');assert.equal(syncs,2);assert.equal(palette.value,'solar');
+input.value='170';input.oninput();input.onchange();assert.equal(db.dashboard.audioSensitivity,170);assert.equal(saves,4);
+feature({engine:2,bands:Array(64).fill(.25),rawRms:.01,gain:2});assert(status.textContent.startsWith('64-band'));modal.isConnected=false;timer();assert.equal(off,1);console.log('PASS: both selectable modes, retained palette, live switches, sensitivity and listener cleanup.');
